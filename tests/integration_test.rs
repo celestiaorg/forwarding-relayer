@@ -29,7 +29,7 @@ async fn test_backend_api() {
     // Add a test request
     let dest_domain = 42161;
     let dest_recipient = "0x000000000000000000000000742d35Cc6634C0532925a3b844Bc9e7595f00000";
-    let token_id = "0x00000000000000000000000031b5234A896FbC4b3e2F7237592D054716762131";
+    let token_id = "0x726f757465725f61707000000000000000000000000000010000000000000009";
     let forward_addr =
         derive_forwarding_address(dest_domain, dest_recipient, token_id, None, None).unwrap();
 
@@ -95,7 +95,7 @@ fn test_derive_forwarding_address() {
     // Test address derivation
     let dest_domain = 42161;
     let dest_recipient = "0x000000000000000000000000742d35Cc6634C0532925a3b844Bc9e7595f00000";
-    let token_id = "0x00000000000000000000000031b5234A896FbC4b3e2F7237592D054716762131";
+    let token_id = "0x726f757465725f61707000000000000000000000000000010000000000000009";
 
     let address =
         derive_forwarding_address(dest_domain, dest_recipient, token_id, None, None).unwrap();
@@ -128,7 +128,7 @@ async fn test_idempotent_create() {
 
     let dest_domain = 42161u32;
     let dest_recipient = "0x000000000000000000000000742d35Cc6634C0532925a3b844Bc9e7595f00000";
-    let token_id = "0x00000000000000000000000031b5234A896FbC4b3e2F7237592D054716762131";
+    let token_id = "0x726f757465725f61707000000000000000000000000000010000000000000009";
     let forward_addr =
         derive_forwarding_address(dest_domain, dest_recipient, token_id, None, None).unwrap();
 
@@ -289,7 +289,7 @@ async fn test_backend_metrics_endpoint() {
 
     let dest_domain = 1234u32;
     let dest_recipient = "0x000000000000000000000000f39Fd6e51aad88F6F4ce6aB8827279cffFb92266";
-    let token_id = "0x00000000000000000000000031b5234A896FbC4b3e2F7237592D054716762131";
+    let token_id = "0x726f757465725f61707000000000000000000000000000010000000000000009";
     let metrics_forward_addr =
         derive_forwarding_address(dest_domain, dest_recipient, token_id, None, None).unwrap();
 

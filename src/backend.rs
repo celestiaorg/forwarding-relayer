@@ -487,6 +487,24 @@ async fn create_request(
     State(state): State<BackendState>,
     Json(create_req): Json<CreateForwardingRequest>,
 ) -> impl IntoResponse {
+    // Only the canonical token: its mailbox hooks and router gas determine the fee we pay.
+    if !crate::is_token_allowed(&create_req.token_id) {
+        if state.metrics_enabled() {
+            counter!("requests_created_total", "result" => "token_not_allowed").increment(1);
+        }
+        warn!(
+            "Rejected forwarding request for {}: token_id {} is not allowlisted",
+            create_req.forward_addr, create_req.token_id
+        );
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "token_id is not allowed by this relayer",
+            })),
+        )
+            .into_response();
+    }
+
     // The relayer pays whatever the bound hook quotes, so only allowlisted hooks are accepted.
     if !crate::is_hook_allowed(create_req.custom_hook_id.as_deref()) {
         if state.metrics_enabled() {

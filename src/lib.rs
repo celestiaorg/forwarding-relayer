@@ -75,6 +75,21 @@ pub enum Command {
 pub const ALLOWED_CUSTOM_HOOK_IDS: &[&str] =
     &["0x726f757465725f706f73745f6469737061746368000000040000000000000001"];
 
+/// Warp tokens a forwarding request may use: only the canonical TIA collateral token, which
+/// lives on the canonical mailbox. Mailboxes and tokens are permissionless to create, and the
+/// IGP fee is charged through the token's own mailbox hooks and router gas, so any other token
+/// would let its creator set the price the relayer pays.
+pub const ALLOWED_TOKEN_IDS: &[&str] =
+    &["0x726f757465725f61707000000000000000000000000000010000000000000009"];
+
+/// Returns true if forwarding `token_id` is permitted.
+pub fn is_token_allowed(token_id: &str) -> bool {
+    let token = token_id.trim().trim_start_matches("0x");
+    ALLOWED_TOKEN_IDS
+        .iter()
+        .any(|allowed| allowed.trim_start_matches("0x").eq_ignore_ascii_case(token))
+}
+
 /// Returns true if forwarding through `hook_id` is permitted. Unset, empty and the zero
 /// address all select the mailbox default hook and are always allowed.
 pub fn is_hook_allowed(hook_id: Option<&str>) -> bool {
@@ -323,5 +338,34 @@ mod hook_allowlist_tests {
             "0x726f757465725f706f73745f6469737061746368000000040000000000000005"
         )));
         assert!(!is_hook_allowed(Some("0xdeadbeef")));
+    }
+}
+
+#[cfg(test)]
+mod token_allowlist_tests {
+    use super::is_token_allowed;
+
+    #[test]
+    fn canonical_tia_token_is_allowed() {
+        assert!(is_token_allowed(
+            "0x726f757465725f61707000000000000000000000000000010000000000000009"
+        ));
+        assert!(is_token_allowed(
+            "726F757465725F61707000000000000000000000000000010000000000000009"
+        ));
+    }
+
+    #[test]
+    fn other_tokens_are_rejected() {
+        // third-party TIA token on the canonical mailbox
+        assert!(!is_token_allowed(
+            "0x726f757465725f61707000000000000000000000000000010000000000000008"
+        ));
+        // malformed / non-existent ids seen in the DB
+        assert!(!is_token_allowed("0x"));
+        assert!(!is_token_allowed(""));
+        assert!(!is_token_allowed(
+            "0x726f757465725f6170700000000000000000000000000000000000000000000009"
+        ));
     }
 }

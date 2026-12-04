@@ -772,6 +772,23 @@ async fn forward_address(shared: &RelayerState, forward_addr: &str) {
 
     // Never pay into a hook outside the allowlist: its owner controls the quote. This also
     // covers requests stored before the backend enforced the allowlist and CUSTOM_IGP_HOOK.
+    // Only the canonical token (and so the canonical mailbox): any other token's creator
+    // controls the hooks and router gas that set the fee. Covers rows stored before this check.
+    if !crate::is_token_allowed(&request.token_id) {
+        counter!(
+            "forwarding_requests_processed_total",
+            "status" => "token_not_allowed",
+            "dest_domain" => dest_domain
+        )
+        .increment(1);
+        warn!(
+            "Skipping {}: token_id {} is not allowlisted",
+            forward_addr, request.token_id
+        );
+        shared.clear_retry_state(forward_addr);
+        return;
+    }
+
     let hook = hook_binding(&request, &shared.config);
     if !crate::is_hook_allowed(hook.hook_id) {
         counter!(
