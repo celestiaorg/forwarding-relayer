@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::path::{Path as StdPath, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use serde::Deserialize;
 
@@ -487,6 +487,24 @@ async fn create_request(
     State(state): State<BackendState>,
     Json(create_req): Json<CreateForwardingRequest>,
 ) -> impl IntoResponse {
+    // The relayer pays whatever the bound hook quotes, so only allowlisted hooks are accepted.
+    if !crate::is_hook_allowed(create_req.custom_hook_id.as_deref()) {
+        if state.metrics_enabled() {
+            counter!("requests_created_total", "result" => "hook_not_allowed").increment(1);
+        }
+        warn!(
+            "Rejected forwarding request for {}: custom_hook_id {:?} is not allowlisted",
+            create_req.forward_addr, create_req.custom_hook_id
+        );
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "custom_hook_id is not allowed by this relayer",
+            })),
+        )
+            .into_response();
+    }
+
     // The hook and metadata are part of the derivation, so validate the address against them.
     match derive_forwarding_address(
         create_req.dest_domain,

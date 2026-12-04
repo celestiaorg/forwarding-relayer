@@ -67,6 +67,29 @@ pub enum Command {
     },
 }
 
+/// Post-dispatch hooks a forwarding request may bind to, besides the mailbox default.
+///
+/// The relayer (signer) pays whatever the bound hook quotes, and anyone can create an IGP
+/// and set its gas price at will. Accepting arbitrary hooks therefore lets anyone drain the
+/// relayer key. Only the canonical IGP (the mailbox default hook) is permitted.
+pub const ALLOWED_CUSTOM_HOOK_IDS: &[&str] =
+    &["0x726f757465725f706f73745f6469737061746368000000040000000000000001"];
+
+/// Returns true if forwarding through `hook_id` is permitted. Unset, empty and the zero
+/// address all select the mailbox default hook and are always allowed.
+pub fn is_hook_allowed(hook_id: Option<&str>) -> bool {
+    let Some(hook) = hook_id.map(str::trim).filter(|h| !h.is_empty()) else {
+        return true;
+    };
+    let hook = hook.trim_start_matches("0x").to_ascii_lowercase();
+    if hook.chars().all(|c| c == '0') {
+        return true;
+    }
+    ALLOWED_CUSTOM_HOOK_IDS
+        .iter()
+        .any(|allowed| allowed.trim_start_matches("0x").eq_ignore_ascii_case(&hook))
+}
+
 /// Forwarding request from backend API
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ForwardingRequest {
@@ -266,4 +289,39 @@ pub fn derive_forwarding_address(
         bech32::encode::<Bech32>(hrp, addr_bytes).context("Failed to encode address as bech32")?;
 
     Ok(address)
+}
+
+#[cfg(test)]
+mod hook_allowlist_tests {
+    use super::is_hook_allowed;
+
+    #[test]
+    fn default_hook_is_allowed() {
+        assert!(is_hook_allowed(None));
+        assert!(is_hook_allowed(Some("")));
+        assert!(is_hook_allowed(Some(
+            "0x0000000000000000000000000000000000000000000000000000000000000000"
+        )));
+    }
+
+    #[test]
+    fn canonical_igp_is_allowed() {
+        assert!(is_hook_allowed(Some(
+            "0x726f757465725f706f73745f6469737061746368000000040000000000000001"
+        )));
+        assert!(is_hook_allowed(Some(
+            "726F757465725F706F73745F6469737061746368000000040000000000000001"
+        )));
+    }
+
+    #[test]
+    fn attacker_igps_are_rejected() {
+        assert!(!is_hook_allowed(Some(
+            "0x726f757465725f706f73745f6469737061746368000000040000000000000007"
+        )));
+        assert!(!is_hook_allowed(Some(
+            "0x726f757465725f706f73745f6469737061746368000000040000000000000005"
+        )));
+        assert!(!is_hook_allowed(Some("0xdeadbeef")));
+    }
 }

@@ -770,6 +770,24 @@ async fn forward_address(shared: &RelayerState, forward_addr: &str) {
         }
     }
 
+    // Never pay into a hook outside the allowlist: its owner controls the quote. This also
+    // covers requests stored before the backend enforced the allowlist and CUSTOM_IGP_HOOK.
+    let hook = hook_binding(&request, &shared.config);
+    if !crate::is_hook_allowed(hook.hook_id) {
+        counter!(
+            "forwarding_requests_processed_total",
+            "status" => "hook_not_allowed",
+            "dest_domain" => dest_domain
+        )
+        .increment(1);
+        warn!(
+            "Skipping {}: custom_hook_id {:?} is not allowlisted",
+            forward_addr, hook.hook_id
+        );
+        shared.clear_retry_state(forward_addr);
+        return;
+    }
+
     let balances = match shared.celestia.query_balances(forward_addr).await {
         Ok(balances) => balances,
         Err(e) => {
