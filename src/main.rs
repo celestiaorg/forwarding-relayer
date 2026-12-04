@@ -1,6 +1,6 @@
 use anyhow::Result;
 use clap::Parser;
-use forwarding_relayer::{Backend, Cli, Command, Relayer};
+use forwarding_relayer::{Allowlist, Backend, Cli, Command, Relayer};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -25,7 +25,14 @@ async fn main() -> Result<()> {
         Command::Backend(config) => {
             forwarding_relayer::init_metrics_exporter(config.metrics_port)?;
             // Create and run backend
-            let backend = Backend::new(config.port, config.db_path, config.metrics_port.is_some())?;
+            let allowlist = Allowlist::from_config(&config.allowlist)?;
+            allowlist.log_effective();
+            let backend = Backend::new(
+                config.port,
+                config.db_path,
+                config.metrics_port.is_some(),
+                allowlist,
+            )?;
             backend.serve().await
         }
         Command::DeriveAddress {

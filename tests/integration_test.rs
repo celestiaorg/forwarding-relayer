@@ -23,7 +23,13 @@ async fn test_backend_api() {
     let _ = std::fs::remove_file("storage/test_backend_3001.db");
 
     // Start backend
-    let backend = Backend::new(3001, "storage/test_backend_3001.db".into(), false).unwrap();
+    let backend = Backend::new(
+        3001,
+        "storage/test_backend_3001.db".into(),
+        false,
+        forwarding_relayer::Allowlist::mainnet(),
+    )
+    .unwrap();
     let state = backend.state();
 
     // Add a test request
@@ -113,7 +119,13 @@ async fn test_idempotent_create() {
     let _ = std::fs::remove_file("storage/test_backend_3002.db");
 
     // Start backend
-    let backend = Backend::new(3002, "storage/test_backend_3002.db".into(), false).unwrap();
+    let backend = Backend::new(
+        3002,
+        "storage/test_backend_3002.db".into(),
+        false,
+        forwarding_relayer::Allowlist::mainnet(),
+    )
+    .unwrap();
 
     // Start the server in the background
     tokio::spawn(async move {
@@ -237,6 +249,40 @@ fn test_relayer_metrics_port_env_parse() {
 }
 
 #[test]
+fn test_allowlist_env_parse_mocha() {
+    let _guard = env_lock().lock().unwrap();
+
+    let mocha_token = "0x726f757465725f61707000000000000000000000000000010000000000000000";
+    let mocha_igp = "0x726f757465725f706f73745f6469737061746368000000040000000000000002";
+    std::env::set_var("PRIVATE_KEY_HEX", "abcd");
+    std::env::set_var("ALLOWED_TOKEN_IDS", mocha_token);
+    std::env::set_var("ALLOWED_HOOK_IDS", mocha_igp);
+
+    let relayer = Cli::parse_from(["forwarding-relayer", "relayer"]);
+    let backend = Cli::parse_from(["forwarding-relayer", "backend"]);
+
+    std::env::remove_var("PRIVATE_KEY_HEX");
+    std::env::remove_var("ALLOWED_TOKEN_IDS");
+    std::env::remove_var("ALLOWED_HOOK_IDS");
+
+    let check = |cfg: &forwarding_relayer::AllowlistConfig| {
+        let a = forwarding_relayer::Allowlist::from_config(cfg).unwrap();
+        assert!(a.is_token_allowed(mocha_token));
+        assert!(!a.is_token_allowed(forwarding_relayer::MAINNET_TIA_TOKEN_ID));
+        assert!(a.is_hook_allowed(Some(mocha_igp)));
+        assert!(!a.is_hook_allowed(Some(forwarding_relayer::MAINNET_CANONICAL_IGP_ID)));
+    };
+    match relayer.command {
+        Command::Relayer(config) => check(&config.allowlist),
+        _ => panic!("expected relayer command"),
+    }
+    match backend.command {
+        Command::Backend(config) => check(&config.allowlist),
+        _ => panic!("expected backend command"),
+    }
+}
+
+#[test]
 fn test_backend_metrics_port_env_parse() {
     let _guard = env_lock().lock().unwrap();
 
@@ -266,8 +312,13 @@ async fn test_backend_metrics_endpoint() {
     let _ = std::fs::remove_file("storage/test_backend_3003.db");
     let _ = std::fs::remove_file("storage/test_backend_3004.db");
 
-    let disabled_backend =
-        Backend::new(3003, "storage/test_backend_3003.db".into(), false).unwrap();
+    let disabled_backend = Backend::new(
+        3003,
+        "storage/test_backend_3003.db".into(),
+        false,
+        forwarding_relayer::Allowlist::mainnet(),
+    )
+    .unwrap();
     tokio::spawn(async move {
         disabled_backend.serve().await.ok();
     });
@@ -279,7 +330,13 @@ async fn test_backend_metrics_endpoint() {
 
     init_metrics_exporter(Some(4012)).unwrap();
 
-    let enabled_backend = Backend::new(3004, "storage/test_backend_3004.db".into(), true).unwrap();
+    let enabled_backend = Backend::new(
+        3004,
+        "storage/test_backend_3004.db".into(),
+        true,
+        forwarding_relayer::Allowlist::mainnet(),
+    )
+    .unwrap();
     tokio::spawn(async move {
         enabled_backend.serve().await.ok();
     });

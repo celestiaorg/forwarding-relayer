@@ -307,6 +307,9 @@ pub struct RelayerConfig {
     #[arg(long, env = "CUSTOM_IGP_HOOK")]
     pub custom_igp_hook: Option<String>,
 
+    #[command(flatten)]
+    pub allowlist: crate::AllowlistConfig,
+
     /// Signer-balance metrics refresh interval in seconds.
     #[arg(long, env = "POLL_INTERVAL", default_value = "6")]
     pub poll_interval: u64,
@@ -409,6 +412,8 @@ type FeeCache = Arc<Mutex<HashMap<(u32, String), (f64, Instant)>>>;
 #[derive(Clone)]
 struct RelayerState {
     config: Arc<RelayerConfig>,
+    /// Per-network token / hook allowlists (validated at startup).
+    allowlist: Arc<crate::Allowlist>,
     celestia: Arc<CelestiaClient>,
     http_client: HttpClient,
     /// Known forwarding addresses (the live list), synced from the backend. The
@@ -559,6 +564,16 @@ pub struct Relayer {
 
 impl Relayer {
     pub async fn new(config: RelayerConfig) -> Result<Self> {
+        // Validate the allowlists before anything else so a bad config fails fast.
+        let allowlist = crate::Allowlist::from_config(&config.allowlist)?;
+        allowlist.log_effective();
+        if !allowlist.is_hook_allowed(config.custom_igp_hook.as_deref()) {
+            anyhow::bail!(
+                "CUSTOM_IGP_HOOK {:?} is not in ALLOWED_HOOK_IDS",
+                config.custom_igp_hook.as_deref().unwrap_or_default()
+            );
+        }
+
         let celestia =
             CelestiaClient::new(config.celestia_grpc.clone(), config.private_key_hex.clone())
                 .await?;
@@ -595,6 +610,7 @@ impl Relayer {
         Ok(Self {
             shared: RelayerState {
                 config: Arc::new(config),
+                allowlist: Arc::new(allowlist),
                 celestia: Arc::new(celestia),
                 http_client,
                 live: Arc::new(Mutex::new(HashMap::new())),
@@ -774,7 +790,7 @@ async fn forward_address(shared: &RelayerState, forward_addr: &str) {
     // covers requests stored before the backend enforced the allowlist and CUSTOM_IGP_HOOK.
     // Only the canonical token (and so the canonical mailbox): any other token's creator
     // controls the hooks and router gas that set the fee. Covers rows stored before this check.
-    if !crate::is_token_allowed(&request.token_id) {
+    if !shared.allowlist.is_token_allowed(&request.token_id) {
         counter!(
             "forwarding_requests_processed_total",
             "status" => "token_not_allowed",
@@ -790,7 +806,7 @@ async fn forward_address(shared: &RelayerState, forward_addr: &str) {
     }
 
     let hook = hook_binding(&request, &shared.config);
-    if !crate::is_hook_allowed(hook.hook_id) {
+    if !shared.allowlist.is_hook_allowed(hook.hook_id) {
         counter!(
             "forwarding_requests_processed_total",
             "status" => "hook_not_allowed",

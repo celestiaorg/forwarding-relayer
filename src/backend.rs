@@ -34,6 +34,9 @@ pub struct BackendConfig {
     /// Metrics port for Prometheus scraping
     #[arg(long, env = "BACKEND_METRICS_PORT")]
     pub metrics_port: Option<u16>,
+
+    #[command(flatten)]
+    pub allowlist: crate::AllowlistConfig,
 }
 
 #[derive(Debug, Clone)]
@@ -296,10 +299,15 @@ impl BackendStorage {
 pub struct BackendState {
     storage: Arc<BackendStorage>,
     metrics_enabled: bool,
+    allowlist: Arc<crate::Allowlist>,
 }
 
 impl BackendState {
-    pub fn new(db_path: PathBuf, metrics_enabled: bool) -> Result<Self> {
+    pub fn new(
+        db_path: PathBuf,
+        metrics_enabled: bool,
+        allowlist: crate::Allowlist,
+    ) -> Result<Self> {
         let storage = BackendStorage::new(&db_path)?;
         let count = storage.list_requests()?.len();
         info!("Loaded {} pending requests from database", count);
@@ -307,6 +315,7 @@ impl BackendState {
         Ok(Self {
             storage: Arc::new(storage),
             metrics_enabled,
+            allowlist: Arc::new(allowlist),
         })
     }
 
@@ -333,6 +342,10 @@ impl BackendState {
         self.storage.health_check()
     }
 
+    pub fn allowlist(&self) -> &crate::Allowlist {
+        &self.allowlist
+    }
+
     pub fn metrics_enabled(&self) -> bool {
         self.metrics_enabled
     }
@@ -355,9 +368,14 @@ pub struct Backend {
 }
 
 impl Backend {
-    pub fn new(port: u16, db_path: PathBuf, metrics_enabled: bool) -> Result<Self> {
+    pub fn new(
+        port: u16,
+        db_path: PathBuf,
+        metrics_enabled: bool,
+        allowlist: crate::Allowlist,
+    ) -> Result<Self> {
         Ok(Self {
-            state: BackendState::new(db_path, metrics_enabled)?,
+            state: BackendState::new(db_path, metrics_enabled, allowlist)?,
             port,
         })
     }
@@ -488,7 +506,7 @@ async fn create_request(
     Json(create_req): Json<CreateForwardingRequest>,
 ) -> impl IntoResponse {
     // Only the canonical token: its mailbox hooks and router gas determine the fee we pay.
-    if !crate::is_token_allowed(&create_req.token_id) {
+    if !state.allowlist().is_token_allowed(&create_req.token_id) {
         if state.metrics_enabled() {
             counter!("requests_created_total", "result" => "token_not_allowed").increment(1);
         }
@@ -506,7 +524,10 @@ async fn create_request(
     }
 
     // The relayer pays whatever the bound hook quotes, so only allowlisted hooks are accepted.
-    if !crate::is_hook_allowed(create_req.custom_hook_id.as_deref()) {
+    if !state
+        .allowlist()
+        .is_hook_allowed(create_req.custom_hook_id.as_deref())
+    {
         if state.metrics_enabled() {
             counter!("requests_created_total", "result" => "hook_not_allowed").increment(1);
         }

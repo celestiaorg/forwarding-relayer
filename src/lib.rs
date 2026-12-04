@@ -67,42 +67,142 @@ pub enum Command {
     },
 }
 
-/// Post-dispatch hooks a forwarding request may bind to, besides the mailbox default.
+/// Canonical TIA collateral warp token on Celestia mainnet (on the canonical mailbox).
+pub const MAINNET_TIA_TOKEN_ID: &str =
+    "0x726f757465725f61707000000000000000000000000000010000000000000009";
+
+/// Canonical IGP on Celestia mainnet (the canonical mailbox's default hook).
+pub const MAINNET_CANONICAL_IGP_ID: &str =
+    "0x726f757465725f706f73745f6469737061746368000000040000000000000001";
+
+/// Per-network allowlists, shared by the backend and the relayer.
 ///
-/// The relayer (signer) pays whatever the bound hook quotes, and anyone can create an IGP
-/// and set its gas price at will. Accepting arbitrary hooks therefore lets anyone drain the
-/// relayer key. Only the canonical IGP (the mailbox default hook) is permitted.
-pub const ALLOWED_CUSTOM_HOOK_IDS: &[&str] =
-    &["0x726f757465725f706f73745f6469737061746368000000040000000000000001"];
+/// The relayer (signer) pays whatever IGP fee a forward is quoted. That fee is set by the
+/// post-dispatch hook the address is bound to, and by the token's own mailbox hooks and router
+/// gas. Hooks, IGPs, mailboxes and warp tokens are all permissionless to create, so accepting
+/// an arbitrary `custom_hook_id` or `token_id` lets anyone set the price the relayer pays and
+/// drain it. Only trusted, canonical IDs for the network may be configured here.
+///
+/// Defaults are the Celestia mainnet values; other networks (e.g. Mocha) must set both.
+#[derive(clap::Args, Debug, Clone)]
+pub struct AllowlistConfig {
+    /// Comma-separated warp token IDs that may be forwarded (32-byte hex). At least one is
+    /// required. Defaults to the mainnet canonical TIA token.
+    #[arg(
+        long,
+        env = "ALLOWED_TOKEN_IDS",
+        value_delimiter = ',',
+        default_value = MAINNET_TIA_TOKEN_ID
+    )]
+    pub allowed_token_ids: Vec<String>,
 
-/// Warp tokens a forwarding request may use: only the canonical TIA collateral token, which
-/// lives on the canonical mailbox. Mailboxes and tokens are permissionless to create, and the
-/// IGP fee is charged through the token's own mailbox hooks and router gas, so any other token
-/// would let its creator set the price the relayer pays.
-pub const ALLOWED_TOKEN_IDS: &[&str] =
-    &["0x726f757465725f61707000000000000000000000000000010000000000000009"];
-
-/// Returns true if forwarding `token_id` is permitted.
-pub fn is_token_allowed(token_id: &str) -> bool {
-    let token = token_id.trim().trim_start_matches("0x");
-    ALLOWED_TOKEN_IDS
-        .iter()
-        .any(|allowed| allowed.trim_start_matches("0x").eq_ignore_ascii_case(token))
+    /// Comma-separated post-dispatch hook IDs a request may bind as `custom_hook_id`
+    /// (32-byte hex). An unset or zero hook (the mailbox default) is always allowed. Defaults
+    /// to the mainnet canonical IGP.
+    #[arg(
+        long,
+        env = "ALLOWED_HOOK_IDS",
+        value_delimiter = ',',
+        default_value = MAINNET_CANONICAL_IGP_ID
+    )]
+    pub allowed_hook_ids: Vec<String>,
 }
 
-/// Returns true if forwarding through `hook_id` is permitted. Unset, empty and the zero
-/// address all select the mailbox default hook and are always allowed.
-pub fn is_hook_allowed(hook_id: Option<&str>) -> bool {
-    let Some(hook) = hook_id.map(str::trim).filter(|h| !h.is_empty()) else {
-        return true;
-    };
-    let hook = hook.trim_start_matches("0x").to_ascii_lowercase();
-    if hook.chars().all(|c| c == '0') {
-        return true;
+/// Validated, normalized allowlists (lowercase 64-char hex, no `0x`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Allowlist {
+    token_ids: Vec<String>,
+    hook_ids: Vec<String>,
+}
+
+/// Normalize a 32-byte hex ID to lowercase hex without `0x`, or `None` if it is not one.
+fn normalize_id(id: &str) -> Option<String> {
+    let id = id.trim();
+    let id = id
+        .strip_prefix("0x")
+        .or_else(|| id.strip_prefix("0X"))
+        .unwrap_or(id)
+        .to_ascii_lowercase();
+    (id.len() == 64 && id.chars().all(|c| c.is_ascii_hexdigit())).then_some(id)
+}
+
+fn parse_id_list(kind: &str, ids: &[String]) -> Result<Vec<String>> {
+    ids.iter()
+        .map(|id| id.trim())
+        .filter(|id| !id.is_empty())
+        .map(|id| {
+            normalize_id(id)
+                .ok_or_else(|| anyhow::anyhow!("invalid {kind} {id:?}: expected 32-byte hex"))
+        })
+        .collect()
+}
+
+impl Allowlist {
+    /// Build from raw ID lists. Empty entries are ignored; any malformed entry is an error,
+    /// and at least one token ID is required.
+    pub fn new(token_ids: &[String], hook_ids: &[String]) -> Result<Self> {
+        let token_ids = parse_id_list("token id", token_ids)?;
+        if token_ids.is_empty() {
+            anyhow::bail!("ALLOWED_TOKEN_IDS must contain at least one token id");
+        }
+        let hook_ids = parse_id_list("hook id", hook_ids)?;
+        Ok(Self {
+            token_ids,
+            hook_ids,
+        })
     }
-    ALLOWED_CUSTOM_HOOK_IDS
-        .iter()
-        .any(|allowed| allowed.trim_start_matches("0x").eq_ignore_ascii_case(&hook))
+
+    pub fn from_config(config: &AllowlistConfig) -> Result<Self> {
+        Self::new(&config.allowed_token_ids, &config.allowed_hook_ids)
+    }
+
+    /// The Celestia mainnet allowlist (the defaults).
+    pub fn mainnet() -> Self {
+        Self::new(
+            &[MAINNET_TIA_TOKEN_ID.to_string()],
+            &[MAINNET_CANONICAL_IGP_ID.to_string()],
+        )
+        .expect("mainnet allowlist constants are valid")
+    }
+
+    /// Log the effective allowlists at startup.
+    pub fn log_effective(&self) {
+        tracing::info!("Allowed token ids: {}", self.token_ids.join(", "));
+        if self.hook_ids.is_empty() {
+            tracing::info!("Allowed custom hook ids: none (mailbox default hook only)");
+        } else {
+            tracing::info!("Allowed custom hook ids: {}", self.hook_ids.join(", "));
+        }
+    }
+
+    pub fn token_ids(&self) -> &[String] {
+        &self.token_ids
+    }
+
+    pub fn hook_ids(&self) -> &[String] {
+        &self.hook_ids
+    }
+
+    /// Returns true if forwarding `token_id` is permitted.
+    pub fn is_token_allowed(&self, token_id: &str) -> bool {
+        normalize_id(token_id).is_some_and(|id| self.token_ids.contains(&id))
+    }
+
+    /// Returns true if forwarding through `hook_id` is permitted. Unset, empty and the zero
+    /// address all select the mailbox default hook and are always allowed.
+    pub fn is_hook_allowed(&self, hook_id: Option<&str>) -> bool {
+        let Some(hook) = hook_id.map(str::trim).filter(|h| !h.is_empty()) else {
+            return true;
+        };
+        let bare = hook
+            .strip_prefix("0x")
+            .or_else(|| hook.strip_prefix("0X"))
+            .unwrap_or(hook);
+        if bare.chars().all(|c| c == '0') {
+            return true;
+        }
+        normalize_id(hook).is_some_and(|id| self.hook_ids.contains(&id))
+    }
 }
 
 /// Forwarding request from backend API
@@ -307,65 +407,147 @@ pub fn derive_forwarding_address(
 }
 
 #[cfg(test)]
-mod hook_allowlist_tests {
-    use super::is_hook_allowed;
+mod allowlist_tests {
+    use super::{Allowlist, Cli, Command, MAINNET_CANONICAL_IGP_ID, MAINNET_TIA_TOKEN_ID};
+    use clap::Parser;
+
+    const MOCHA_TIA_TOKEN_ID: &str =
+        "0x726f757465725f61707000000000000000000000000000010000000000000000";
+    const MOCHA_CANONICAL_IGP_ID: &str =
+        "0x726f757465725f706f73745f6469737061746368000000040000000000000002";
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
 
     #[test]
     fn default_hook_is_allowed() {
-        assert!(is_hook_allowed(None));
-        assert!(is_hook_allowed(Some("")));
-        assert!(is_hook_allowed(Some(
+        let a = Allowlist::mainnet();
+        assert!(a.is_hook_allowed(None));
+        assert!(a.is_hook_allowed(Some("")));
+        assert!(a.is_hook_allowed(Some(
             "0x0000000000000000000000000000000000000000000000000000000000000000"
         )));
     }
 
     #[test]
-    fn canonical_igp_is_allowed() {
-        assert!(is_hook_allowed(Some(
-            "0x726f757465725f706f73745f6469737061746368000000040000000000000001"
-        )));
-        assert!(is_hook_allowed(Some(
+    fn mainnet_canonical_igp_is_allowed() {
+        let a = Allowlist::mainnet();
+        assert!(a.is_hook_allowed(Some(MAINNET_CANONICAL_IGP_ID)));
+        assert!(a.is_hook_allowed(Some(
             "726F757465725F706F73745F6469737061746368000000040000000000000001"
         )));
     }
 
     #[test]
     fn attacker_igps_are_rejected() {
-        assert!(!is_hook_allowed(Some(
+        let a = Allowlist::mainnet();
+        assert!(!a.is_hook_allowed(Some(
             "0x726f757465725f706f73745f6469737061746368000000040000000000000007"
         )));
-        assert!(!is_hook_allowed(Some(
+        assert!(!a.is_hook_allowed(Some(
             "0x726f757465725f706f73745f6469737061746368000000040000000000000005"
         )));
-        assert!(!is_hook_allowed(Some("0xdeadbeef")));
+        assert!(!a.is_hook_allowed(Some("0xdeadbeef")));
     }
-}
-
-#[cfg(test)]
-mod token_allowlist_tests {
-    use super::is_token_allowed;
 
     #[test]
-    fn canonical_tia_token_is_allowed() {
-        assert!(is_token_allowed(
-            "0x726f757465725f61707000000000000000000000000000010000000000000009"
-        ));
-        assert!(is_token_allowed(
-            "726F757465725F61707000000000000000000000000000010000000000000009"
-        ));
+    fn mainnet_canonical_tia_token_is_allowed() {
+        let a = Allowlist::mainnet();
+        assert!(a.is_token_allowed(MAINNET_TIA_TOKEN_ID));
+        assert!(
+            a.is_token_allowed("726F757465725F61707000000000000000000000000000010000000000000009")
+        );
     }
 
     #[test]
     fn other_tokens_are_rejected() {
+        let a = Allowlist::mainnet();
         // third-party TIA token on the canonical mailbox
-        assert!(!is_token_allowed(
+        assert!(!a.is_token_allowed(
             "0x726f757465725f61707000000000000000000000000000010000000000000008"
         ));
+        // the Mocha token is not valid on mainnet
+        assert!(!a.is_token_allowed(MOCHA_TIA_TOKEN_ID));
         // malformed / non-existent ids seen in the DB
-        assert!(!is_token_allowed("0x"));
-        assert!(!is_token_allowed(""));
-        assert!(!is_token_allowed(
+        assert!(!a.is_token_allowed("0x"));
+        assert!(!a.is_token_allowed(""));
+        assert!(!a.is_token_allowed(
             "0x726f757465725f6170700000000000000000000000000000000000000000000009"
         ));
+    }
+
+    #[test]
+    fn mocha_allowlist() {
+        let a = Allowlist::new(&s(&[MOCHA_TIA_TOKEN_ID]), &s(&[MOCHA_CANONICAL_IGP_ID])).unwrap();
+        assert!(a.is_token_allowed(MOCHA_TIA_TOKEN_ID));
+        assert!(!a.is_token_allowed(MAINNET_TIA_TOKEN_ID));
+        assert!(a.is_hook_allowed(Some(MOCHA_CANONICAL_IGP_ID)));
+        assert!(!a.is_hook_allowed(Some(MAINNET_CANONICAL_IGP_ID)));
+        assert!(a.is_hook_allowed(None));
+    }
+
+    #[test]
+    fn multiple_entries_and_whitespace() {
+        let a = Allowlist::new(
+            &s(&[
+                MAINNET_TIA_TOKEN_ID,
+                " 0X726F757465725F61707000000000000000000000000000010000000000000008 ",
+                "",
+            ]),
+            &s(&[]),
+        )
+        .unwrap();
+        assert_eq!(a.token_ids().len(), 2);
+        assert!(a.is_token_allowed(
+            "0x726f757465725f61707000000000000000000000000000010000000000000008"
+        ));
+        // no hooks configured: only the mailbox default
+        assert!(a.is_hook_allowed(None));
+        assert!(!a.is_hook_allowed(Some(MAINNET_CANONICAL_IGP_ID)));
+    }
+
+    #[test]
+    fn invalid_config_is_rejected() {
+        assert!(Allowlist::new(&s(&[]), &s(&[])).is_err());
+        assert!(Allowlist::new(&s(&["", " "]), &s(&[])).is_err());
+        assert!(Allowlist::new(&s(&["0x1234"]), &s(&[])).is_err());
+        assert!(Allowlist::new(&s(&[MAINNET_TIA_TOKEN_ID]), &s(&["not-hex"])).is_err());
+        let not_hex = format!("0x{}", "g".repeat(64));
+        assert!(Allowlist::new(&s(&[&not_hex]), &s(&[])).is_err());
+    }
+
+    #[test]
+    fn cli_defaults_are_mainnet() {
+        let cli = Cli::parse_from(["forwarding-relayer", "backend", "--db-path", "x.db"]);
+        let Command::Backend(cfg) = cli.command else {
+            panic!("expected backend")
+        };
+        assert_eq!(
+            Allowlist::from_config(&cfg.allowlist).unwrap(),
+            Allowlist::mainnet()
+        );
+    }
+
+    #[test]
+    fn cli_flags_override_defaults() {
+        let cli = Cli::parse_from([
+            "forwarding-relayer",
+            "backend",
+            "--db-path",
+            "x.db",
+            "--allowed-token-ids",
+            &format!("{MOCHA_TIA_TOKEN_ID},{MAINNET_TIA_TOKEN_ID}"),
+            "--allowed-hook-ids",
+            MOCHA_CANONICAL_IGP_ID,
+        ]);
+        let Command::Backend(cfg) = cli.command else {
+            panic!("expected backend")
+        };
+        let a = Allowlist::from_config(&cfg.allowlist).unwrap();
+        assert_eq!(a.token_ids().len(), 2);
+        assert!(a.is_token_allowed(MOCHA_TIA_TOKEN_ID));
+        assert!(a.is_hook_allowed(Some(MOCHA_CANONICAL_IGP_ID)));
+        assert!(!a.is_hook_allowed(Some(MAINNET_CANONICAL_IGP_ID)));
     }
 }
